@@ -1,6 +1,7 @@
 """Test cases for USC Signal Bot commands."""
 
 import unittest
+from datetime import datetime
 from typing import List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,6 +9,7 @@ from signalbot import Context
 
 from usc_signal_bot.commands import BookTimeslotCommand
 from usc_signal_bot.config import BookingMember, USCCreds
+from usc_signal_bot.usc import AMSTERDAM_TZ, BookableSlot
 
 
 def create_test_creds(emails: List[str]) -> USCCreds:
@@ -18,7 +20,7 @@ def create_test_creds(emails: List[str]) -> USCCreds:
 
 
 def format_allocation(
-    allocation: List[Tuple[BookingMember, List[str]]]
+    allocation: List[Tuple[BookingMember, List[str]]],
 ) -> List[Tuple[str, List[str]]]:
     """Format allocation for easier assertion checking."""
     return [(bm.username, members) for bm, members in allocation]
@@ -207,7 +209,7 @@ class TestArgumentParsing(unittest.TestCase):
 
 
 @patch("usc_signal_bot.commands.parse")
-class TestBookingCommand(unittest.TestCase):
+class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
     """Test cases for the booking command handler."""
 
     def setUp(self):
@@ -216,7 +218,24 @@ class TestBookingCommand(unittest.TestCase):
             create_test_creds(["john@usc.nl", "sarah@usc.nl", "mike@usc.nl"])
         )
         self.context = MagicMock(spec=Context)
+        self.context.message = MagicMock()
         self.context.send = AsyncMock()
+        self.start_dt = datetime(2024, 3, 20, 18, 0, tzinfo=AMSTERDAM_TZ)
+        self.end_dt = datetime(2024, 3, 20, 18, 45, tzinfo=AMSTERDAM_TZ)
+
+    def _make_slot(self, bookable_product_id: int) -> BookableSlot:
+        return BookableSlot(
+            startDate=self.start_dt,
+            endDate=self.end_dt,
+            isAvailable=True,
+            linkedProductId=4637,
+            bookableProductId=bookable_product_id,
+        )
+
+    def _make_mock_client(self) -> AsyncMock:
+        mock_client = AsyncMock()
+        mock_client.create_booking_data = MagicMock()
+        return mock_client
 
     async def test_help_message(self, mock_parse):
         """Test help message is shown."""
@@ -228,51 +247,177 @@ class TestBookingCommand(unittest.TestCase):
 
     @patch("usc_signal_bot.commands.USCClient")
     async def test_dry_run_booking(self, mock_usc_client, mock_parse):
-        """Test dry run booking shows what would be booked."""
-        # Setup mocks
-        mock_parse.return_value = "2024-03-20 18:00"
-        mock_client = AsyncMock()
+        """Test dry run booking shows what would be booked including lane."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
         mock_usc_client.return_value = mock_client
-        mock_client.get_matching_slot.return_value = MagicMock(
-            startDate="2024-03-20 18:00", endDate="2024-03-20 19:00"
-        )
+        mock_client.get_slots_for_booking.return_value = [self._make_slot(45)]
         mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.get_product_names.return_value = {45: "Squash court 1"}
 
-        # Test dry run
-        self.context.message.text = "book --dry-run 2024-03-20 18:00 john@usc.nl alice@usc.nl"
+        self.context.message.text = "book --dry-run 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
         await self.command.handle(self.context)
 
-        # Verify
         self.context.send.assert_called_once()
         response = self.context.send.call_args[0][0]
         self.assertIn("[DRY RUN]", response)
         self.assertIn("Would book slot", response)
-        # Verify no actual booking was made
+        self.assertIn("**Squash court 1**", response)
         mock_client.book_slot.assert_not_called()
 
     @patch("usc_signal_bot.commands.USCClient")
     async def test_actual_booking(self, mock_usc_client, mock_parse):
-        """Test actual booking makes the API call."""
-        # Setup mocks
-        mock_parse.return_value = "2024-03-20 18:00"
-        mock_client = AsyncMock()
+        """Test actual booking makes the API call and reports reserved lane."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
         mock_usc_client.return_value = mock_client
-        mock_client.get_matching_slot.return_value = MagicMock(
-            startDate="2024-03-20 18:00", endDate="2024-03-20 19:00"
-        )
+        mock_client.get_slots_for_booking.return_value = [self._make_slot(45)]
         mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.book_slot.return_value = {"id": 999}
+        mock_client.get_product_names.return_value = {45: "Squash court 1"}
 
-        # Test actual booking
-        self.context.message.text = "book 2024-03-20 18:00 john@usc.nl alice@usc.nl"
+        self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
         await self.command.handle(self.context)
 
-        # Verify
         self.context.send.assert_called_once()
         response = self.context.send.call_args[0][0]
         self.assertNotIn("[DRY RUN]", response)
-        self.assertIn("Booking successful", response)
-        # Verify booking was made
+        self.assertIn("Booking successful on **Squash court 1**", response)
+        self.assertIn("john@usc.nl for members alice@usc.nl", response)
         mock_client.book_slot.assert_called_once()
+        mock_client.get_product_names.assert_awaited_once_with([45])
+
+    @patch("usc_signal_bot.commands.USCClient")
+    async def test_multi_court_booking_reports_all_lanes(self, mock_usc_client, mock_parse):
+        """Test booking multiple courts reports each reserved lane on its line."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
+        mock_usc_client.return_value = mock_client
+        mock_client.get_slots_for_booking.return_value = [
+            self._make_slot(45),
+            self._make_slot(46),
+        ]
+        mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.book_slot.return_value = {"id": 999}
+        mock_client.get_product_names.return_value = {
+            45: "Squash court 1",
+            46: "Squash court 2",
+        }
+
+        self.context.message.text = (
+            "book 2 2024-03-20 18:00 john@usc.nl alice@usc.nl sarah@usc.nl bob@usc.nl"
+        )
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        lines = response.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", lines[1])
+        self.assertIn("Booking successful on **Squash court 2** with sarah@usc.nl", lines[2])
+        mock_client.get_product_names.assert_awaited_once_with([45, 46])
+
+    @patch("usc_signal_bot.commands.USCClient")
+    async def test_partial_failure_only_reports_lane_for_success(self, mock_usc_client, mock_parse):
+        """Test partial failure omits lane on failed booking and only looks up succeeded lanes."""
+        mock_parse.return_value = self.start_dt
+        slot_client = self._make_mock_client()
+        slot_client.get_slots_for_booking.return_value = [
+            self._make_slot(45),
+            self._make_slot(46),
+        ]
+        slot_client.get_product_names.return_value = {45: "Squash court 1"}
+
+        booking_client_ok = self._make_mock_client()
+        booking_client_ok.get_member.return_value = MagicMock(id=123)
+        booking_client_ok.book_slot.return_value = {"id": 1}
+
+        booking_client_fail = self._make_mock_client()
+        booking_client_fail.get_member.return_value = MagicMock(id=456)
+        booking_client_fail.book_slot.side_effect = RuntimeError("Court already taken")
+
+        mock_usc_client.side_effect = [slot_client, booking_client_ok, booking_client_fail]
+
+        self.context.message.text = (
+            "book 2 2024-03-20 18:00 john@usc.nl alice@usc.nl sarah@usc.nl bob@usc.nl"
+        )
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        lines = response.splitlines()
+        self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", lines[1])
+        self.assertIn("Booking failed with sarah@usc.nl: Court already taken", lines[2])
+        self.assertNotIn("Squash court 2", response)
+        slot_client.get_product_names.assert_awaited_once_with([45])
+
+    @patch("usc_signal_bot.commands.USCClient")
+    async def test_lane_lookup_failure_falls_back_to_court_id(self, mock_usc_client, mock_parse):
+        """Test lane lookup failure still confirms booking with court ID fallback."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
+        mock_usc_client.return_value = mock_client
+        mock_client.get_slots_for_booking.return_value = [self._make_slot(45)]
+        mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.book_slot.return_value = {"id": 999}
+        mock_client.get_product_names.side_effect = RuntimeError("API timeout")
+
+        self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        self.assertIn("Booking successful on **court #45** with john@usc.nl", response)
+
+    @patch("usc_signal_bot.commands.USCClient")
+    async def test_book_slot_response_overrides_lane(self, mock_usc_client, mock_parse):
+        """Test server-returned bookableProductId or inline bookableProduct is preferred."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
+        mock_usc_client.return_value = mock_client
+        mock_client.get_slots_for_booking.return_value = [self._make_slot(45)]
+        mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.book_slot.return_value = {"bookableProductId": 47}
+        mock_client.get_product_names.return_value = {47: "Squash court 3"}
+
+        self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        self.assertIn("Booking successful on **Squash court 3**", response)
+        mock_client.get_product_names.assert_awaited_once_with([47])
+
+        # Now test inline bookableProduct skips extra lookup
+        self.context.send.reset_mock()
+        mock_client.get_product_names.reset_mock()
+        mock_client.book_slot.return_value = {
+            "bookableProduct": {
+                "id": 48,
+                "description": "UvM Squash 4",
+                "translations": [{"language": "en", "description": "Squash court 4"}],
+            }
+        }
+
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        self.assertIn("Booking successful on **Squash court 4**", response)
+        mock_client.get_product_names.assert_not_called()
+
+    @patch("usc_signal_bot.commands.USCClient")
+    async def test_solo_booking_omits_empty_members_clause(self, mock_usc_client, mock_parse):
+        """Test booking for only the booking member omits empty 'for members' suffix."""
+        mock_parse.return_value = self.start_dt
+        mock_client = self._make_mock_client()
+        mock_usc_client.return_value = mock_client
+        mock_client.get_slots_for_booking.return_value = [self._make_slot(45)]
+        mock_client.get_member.return_value = MagicMock(id=123)
+        mock_client.book_slot.return_value = {"id": 999}
+        mock_client.get_product_names.return_value = {45: "Squash court 1"}
+
+        self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl"
+        await self.command.handle(self.context)
+
+        response = self.context.send.call_args[0][0]
+        self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", response)
+        self.assertNotIn("for members", response)
 
 
 if __name__ == "__main__":

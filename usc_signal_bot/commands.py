@@ -7,16 +7,23 @@ import os
 import re
 import shlex
 from argparse import ArgumentError, ArgumentParser, Namespace
+from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from dateparser import parse
 from signalbot import Command, Context, triggered
 
 from usc_signal_bot._version import __version__
 from usc_signal_bot.config import BookingMember, USCCreds
-from usc_signal_bot.usc import AMSTERDAM_TZ, BookableSlot, USCClient, format_slot_date
+from usc_signal_bot.usc import (
+    AMSTERDAM_TZ,
+    BookableSlot,
+    USCClient,
+    extract_booked_product_info,
+    format_slot_date,
+)
 
 
 def resolve_alias(email_or_alias: str, aliases: dict[str, str]) -> str:
@@ -198,6 +205,20 @@ class GetTimeslotsCommand(Command):
         await usc.close()
 
 
+@dataclass
+class BookingResult:
+    """Outcome of a single court booking attempt."""
+
+    booking_member_username: str
+    members: List[str]
+    success: bool
+    dry_run: bool
+    slot: Optional[BookableSlot] = None
+    bookable_product_id: Optional[int] = None
+    lane_name: Optional[str] = None
+    error: Optional[str] = None
+
+
 class BookTimeslotCommand(Command):
     """Command to book a timeslot from USC."""
 
@@ -260,7 +281,7 @@ class BookTimeslotCommand(Command):
         booking_member: BookingMember,
         dry_run: bool = False,
         pre_assigned_slot: Optional[BookableSlot] = None,
-    ) -> str:
+    ) -> BookingResult:
         """Make a booking with a specific member's credentials.
 
         Args:
@@ -271,7 +292,7 @@ class BookTimeslotCommand(Command):
             pre_assigned_slot: Optional pre-assigned slot to book
 
         Returns:
-            str: Booking response message
+            BookingResult: Structured booking outcome
         """
         usc = USCClient(self.usc_creds)
         try:
@@ -288,16 +309,80 @@ class BookTimeslotCommand(Command):
                     raise RuntimeError(f"No available slot found on {date}")
 
             booking_data = usc.create_booking_data(booking_member_info.id, members, slot=slot)
+            slot_product_id = (
+                slot.bookableProductId
+                if isinstance(slot.bookableProductId, int)
+                and not isinstance(slot.bookableProductId, bool)
+                else None
+            )
 
             if dry_run:
-                return f"[DRY RUN] Would book slot {format_slot_date(slot.startDate)} - {format_slot_date(slot.endDate)} with {booking_member.username} for members {', '.join(members)}"
+                return BookingResult(
+                    booking_member_username=booking_member.username,
+                    members=members,
+                    success=True,
+                    dry_run=True,
+                    slot=slot,
+                    bookable_product_id=slot_product_id,
+                )
 
-            await usc.book_slot(booking_data)
-            return f"Booking successful with {booking_member.username} for members {', '.join(members)}"
+            booking_response = await usc.book_slot(booking_data)
+            if slot_product_id is not None:
+                booked_product_id, inline_lane_name = extract_booked_product_info(
+                    booking_response, slot_product_id
+                )
+            else:
+                booked_product_id, inline_lane_name = (None, None)
+
+            return BookingResult(
+                booking_member_username=booking_member.username,
+                members=members,
+                success=True,
+                dry_run=False,
+                slot=slot,
+                bookable_product_id=booked_product_id,
+                lane_name=inline_lane_name,
+            )
         except Exception as e:
-            return f"{'[DRY RUN] ' if dry_run else ''}Booking failed with {booking_member.username}: {str(e)}"
+            return BookingResult(
+                booking_member_username=booking_member.username,
+                members=members,
+                success=False,
+                dry_run=dry_run,
+                error=str(e),
+            )
         finally:
             await usc.close()
+
+    def _format_booking_result(self, outcome: BookingResult, product_names: Dict[int, str]) -> str:
+        """Format a single booking outcome into a user-facing confirmation line."""
+        if not outcome.success:
+            return (
+                f"{'[DRY RUN] ' if outcome.dry_run else ''}"
+                f"Booking failed with {outcome.booking_member_username}: {outcome.error}"
+            )
+
+        lane = outcome.lane_name
+        if lane is None and outcome.bookable_product_id is not None:
+            lane = product_names.get(
+                outcome.bookable_product_id, f"court #{outcome.bookable_product_id}"
+            )
+
+        lane_part = f" on **{lane}**" if lane else ""
+        members_part = f" for members {', '.join(outcome.members)}" if outcome.members else ""
+
+        if outcome.dry_run:
+            slot_range = (
+                f"{format_slot_date(outcome.slot.startDate)} - {format_slot_date(outcome.slot.endDate)}"
+                if outcome.slot is not None
+                else "unknown slot"
+            )
+            return (
+                f"[DRY RUN] Would book slot {slot_range}{lane_part} "
+                f"with {outcome.booking_member_username}{members_part}"
+            )
+
+        return f"Booking successful{lane_part} with {outcome.booking_member_username}{members_part}"
 
     def _allocate_bookings(
         self, players: List[str], courts: int
@@ -405,6 +490,7 @@ class BookTimeslotCommand(Command):
 
             # First get all slots and assign them to each booking
             usc = USCClient(self.usc_creds)
+            product_names: Dict[int, str] = {}
             try:
                 # Use first member's credentials to get slots
                 first_member = allocations[0][0]
@@ -419,19 +505,38 @@ class BookTimeslotCommand(Command):
                     booking_allocations.append(
                         (booking_member, members_to_book, available_slots[i])
                     )
+
+                # Make bookings in parallel with pre-assigned slots
+                booking_tasks = [
+                    self._make_booking(date, members_to_book, booking_member, args.dry_run, slot)
+                    for booking_member, members_to_book, slot in booking_allocations
+                ]
+
+                # Wait for all bookings to complete
+                booking_outcomes = await asyncio.gather(*booking_tasks)
+
+                # Best-effort lane name lookup using the already-authenticated client
+                product_ids_to_lookup = [
+                    outcome.bookable_product_id
+                    for outcome in booking_outcomes
+                    if outcome.success
+                    and outcome.lane_name is None
+                    and outcome.bookable_product_id is not None
+                ]
+                if product_ids_to_lookup:
+                    try:
+                        fetched = await usc.get_product_names(product_ids_to_lookup)
+                        if isinstance(fetched, dict):
+                            product_names = fetched
+                    except Exception as e:
+                        logging.warning(f"Failed to look up lane names: {e}")
             finally:
                 await usc.close()
 
-            # Make bookings in parallel with pre-assigned slots
-            booking_tasks = [
-                self._make_booking(date, members_to_book, booking_member, args.dry_run, slot)
-                for booking_member, members_to_book, slot in booking_allocations
-            ]
-
-            # Wait for all bookings to complete
-            booking_results = await asyncio.gather(*booking_tasks)
-
             # Send combined response
+            booking_results = [
+                self._format_booking_result(outcome, product_names) for outcome in booking_outcomes
+            ]
             prefix = "[DRY RUN] " if args.dry_run else ""
             response = f"{prefix}Booking Results:\n" + "\n".join(
                 f"- {result}" for result in booking_results

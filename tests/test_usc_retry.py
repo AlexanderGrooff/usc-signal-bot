@@ -9,7 +9,12 @@ import httpx
 import pytest
 
 from usc_signal_bot.config import USCCreds
-from usc_signal_bot.usc import AMSTERDAM_TZ, USCClient
+from usc_signal_bot.usc import (
+    AMSTERDAM_TZ,
+    USCClient,
+    extract_booked_product_info,
+    extract_product_name,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 
@@ -429,3 +434,135 @@ class TestUSCRetryBehavior:
             "Sorry, unable to book activity, no member found for email test@testing.nl" in message
         )
         assert "booking data" in message
+
+    async def test_get_product_names_resolves_lane_names(self, client):
+        """Test get_product_names resolves English court names from /products."""
+        detail_payload = json.loads((FIXTURES_DIR / "product-detail.json").read_text())
+        response = MagicMock()
+        response.status_code = 200
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"data": detail_payload["parentBookableProducts"]}
+
+        client.client.get = AsyncMock(return_value=response)
+        client.auth = MagicMock(token_type="Bearer", access_token="token")
+
+        names = await client.get_product_names([47, 45, 47, 46, 48])
+
+        assert names == {
+            45: "Squash court 1",
+            46: "Squash court 2",
+            47: "Squash court 3",
+            48: "Squash court 4",
+        }
+        client.client.get.assert_awaited_once()
+        args, kwargs = client.client.get.call_args
+        assert args[0] == "/products"
+        assert kwargs["headers"]["Authorization"] == "Bearer token"
+        assert kwargs["params"]["fields"] == "id,description"
+        assert kwargs["params"]["join"] == "translations"
+        assert json.loads(kwargs["params"]["s"]) == {"id": {"$in": [45, 46, 47, 48]}}
+
+    async def test_get_product_names_empty_input_skips_http(self, client):
+        """Test get_product_names returns {} without an API call for empty input."""
+        client.client.get = AsyncMock()
+        client.auth = MagicMock(token_type="Bearer", access_token="token")
+
+        assert await client.get_product_names([]) == {}
+        client.client.get.assert_not_called()
+
+    async def test_get_product_names_retries_on_500(self, client):
+        """Test get_product_names retries on HTTP 500 errors."""
+        call_count = 0
+
+        async def mock_get(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            response = MagicMock()
+            if call_count < 2:
+                response.status_code = 500
+                response.text = "Internal Server Error"
+                request = MagicMock()
+                request.url = "https://example.com/products"
+                error_response = MagicMock()
+                error_response.status_code = 500
+                error_response.text = "Internal Server Error"
+                error_response.request = request
+                response.raise_for_status.side_effect = httpx.HTTPStatusError(
+                    "Internal Server Error", request=request, response=error_response
+                )
+            else:
+                response.status_code = 200
+                response.raise_for_status.return_value = None
+                response.json.return_value = {
+                    "data": [
+                        {
+                            "id": 45,
+                            "description": "UvM Squash 1",
+                            "translations": [{"language": "en", "description": "Squash court 1"}],
+                        }
+                    ]
+                }
+            return response
+
+        client.client.get = AsyncMock(side_effect=mock_get)
+        client.auth = MagicMock(token_type="Bearer", access_token="token")
+
+        names = await client.get_product_names([45])
+        assert names == {45: "Squash court 1"}
+        assert call_count == 2
+
+
+class TestProductNameHelpers:
+    """Tests for product/lane name extraction helpers."""
+
+    def test_extract_product_name_prefers_english_translation(self):
+        product = {
+            "description": "UvM Squash 1",
+            "translations": [
+                {"language": "nl", "description": "Squashbaan 1"},
+                {"language": "en", "description": " Squash court 1 "},
+            ],
+        }
+        assert extract_product_name(product) == "Squash court 1"
+
+    def test_extract_product_name_falls_back_to_description(self):
+        product = {
+            "description": " UvM Squash 2 ",
+            "translations": [{"language": "nl", "description": "Squashbaan 2"}],
+        }
+        assert extract_product_name(product) == "UvM Squash 2"
+
+    def test_extract_product_name_falls_back_to_any_translation(self):
+        product = {
+            "description": "   ",
+            "translations": [{"language": "nl", "description": "Squashbaan 3"}],
+        }
+        assert extract_product_name(product) == "Squashbaan 3"
+
+    def test_extract_product_name_returns_none_when_empty(self):
+        assert extract_product_name({}) is None
+        assert extract_product_name({"description": "", "translations": []}) is None
+
+    def test_extract_booked_product_info_inline_bookable_product(self):
+        response = {
+            "productId": 4637,
+            "bookableProduct": {
+                "id": 47,
+                "description": "UvM Squash 3",
+                "translations": [{"language": "en", "description": "Squash court 3"}],
+            },
+        }
+        assert extract_booked_product_info(response, 45) == (47, "Squash court 3")
+
+    def test_extract_booked_product_info_top_level_id(self):
+        response = {"productId": 4637, "bookableProductId": 46}
+        assert extract_booked_product_info(response, 45) == (46, None)
+
+    def test_extract_booked_product_info_nested_bookable_slot(self):
+        response = {"productId": 4637, "bookableSlot": {"bookableProductId": 48}}
+        assert extract_booked_product_info(response, 45) == (48, None)
+
+    def test_extract_booked_product_info_ignores_product_id_and_falls_back(self):
+        assert extract_booked_product_info({"productId": 4637}, 45) == (45, None)
+        assert extract_booked_product_info(None, 45) == (45, None)
+        assert extract_booked_product_info(MagicMock(), 45) == (45, None)
