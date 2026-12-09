@@ -4,7 +4,7 @@ import json
 import logging
 from datetime import datetime
 from functools import wraps
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, TypeGuard, TypeVar
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -458,6 +458,56 @@ class USCClient:
             ) from e
         return response.json()
 
+    @retry_api_call
+    async def get_product_names(self, product_ids: List[int]) -> Dict[int, str]:
+        """Get display names for a list of bookable product IDs.
+
+        Args:
+            product_ids: Bookable product IDs to resolve
+
+        Returns:
+            Dict[int, str]: Mapping from product ID to display name
+        """
+        unique_ids = sorted({pid for pid in product_ids if _is_valid_int(pid)})
+        if not unique_ids:
+            return {}
+
+        params = {
+            "s": json.dumps({"id": {"$in": unique_ids}}),
+            "fields": "id,description",
+            "join": "translations",
+        }
+        response = await self.client.get(
+            "/products",
+            params=params,
+            headers=self._auth_headers(),
+        )
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            logging.error(f"Error getting product names: {e}")
+            logging.error(f"Response: {response.text}")
+            raise RuntimeError(
+                f"Error getting product names: {e}; response: {response.text}"
+            ) from e
+
+        payload = response.json()
+        raw_products = payload.get("data", []) if isinstance(payload, dict) else payload
+        if not isinstance(raw_products, list):
+            return {}
+
+        names: Dict[int, str] = {}
+        for item in raw_products:
+            if not isinstance(item, dict):
+                continue
+            product_id = item.get("id")
+            if not _is_valid_int(product_id):
+                continue
+            name = extract_product_name(item)
+            if name:
+                names[product_id] = name
+        return names
+
     async def close(self) -> None:
         """Close the client."""
         await self.client.aclose()
@@ -512,6 +562,66 @@ class USCClient:
                 grouped[_to_dict_key(copiedSlot.startDate)] = []
             grouped[_to_dict_key(copiedSlot.startDate)].append(copiedSlot)
         return dict(sorted(grouped.items()))
+
+
+def _is_valid_int(value: Any) -> TypeGuard[int]:
+    """Return True if value is an int and not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def extract_product_name(product: Dict[str, Any]) -> Optional[str]:
+    """Extract the preferred display name from a USC product dict.
+
+    Prefers the English translation description, then the top-level product
+    description, then the first non-empty translation description.
+    """
+    translations = product.get("translations")
+    if isinstance(translations, list):
+        for translation in translations:
+            if not isinstance(translation, dict):
+                continue
+            if translation.get("language") == "en":
+                desc = translation.get("description")
+                if isinstance(desc, str) and desc.strip():
+                    return desc.strip()
+
+    top_desc = product.get("description")
+    if isinstance(top_desc, str) and top_desc.strip():
+        return top_desc.strip()
+
+    if isinstance(translations, list):
+        for translation in translations:
+            if not isinstance(translation, dict):
+                continue
+            desc = translation.get("description")
+            if isinstance(desc, str) and desc.strip():
+                return desc.strip()
+
+    return None
+
+
+def extract_booked_product_info(
+    booking_response: Any, fallback_product_id: int
+) -> tuple[int, Optional[str]]:
+    """Extract the booked product ID and optional inline name from a booking response."""
+    if isinstance(booking_response, dict):
+        bookable_product = booking_response.get("bookableProduct")
+        if isinstance(bookable_product, dict):
+            name = extract_product_name(bookable_product)
+            pid = bookable_product.get("id")
+            return (pid if _is_valid_int(pid) else fallback_product_id, name)
+
+        bookable_product_id = booking_response.get("bookableProductId")
+        if _is_valid_int(bookable_product_id):
+            return (bookable_product_id, None)
+
+        bookable_slot = booking_response.get("bookableSlot")
+        if isinstance(bookable_slot, dict):
+            slot_pid = bookable_slot.get("bookableProductId")
+            if _is_valid_int(slot_pid):
+                return (slot_pid, None)
+
+    return (fallback_product_id, None)
 
 
 def offset_slot_date(date: datetime) -> datetime:
