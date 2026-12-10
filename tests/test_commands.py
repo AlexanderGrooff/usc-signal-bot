@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from signalbot import Context
+from signalbot import DataMessageContext
 
 from usc_signal_bot.commands import BookTimeslotCommand
 from usc_signal_bot.config import BookingMember, USCCreds
@@ -217,7 +217,7 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         self.command = BookTimeslotCommand(
             create_test_creds(["john@usc.nl", "sarah@usc.nl", "mike@usc.nl"])
         )
-        self.context = MagicMock(spec=Context)
+        self.context = MagicMock(spec=DataMessageContext)
         self.context.message = MagicMock()
         self.context.send = AsyncMock()
         self.start_dt = datetime(2024, 3, 20, 18, 0, tzinfo=AMSTERDAM_TZ)
@@ -240,9 +240,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
     async def test_help_message(self, mock_parse):
         """Test help message is shown."""
         self.context.message.text = "book --help"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
         self.context.send.assert_called_once()
-        help_text = self.context.send.call_args[0][0]
+        help_text = self.context.send.call_args.args[0].text
         self.assertIn("Book a timeslot at USC", help_text)
 
     @patch("usc_signal_bot.commands.USCClient")
@@ -256,10 +256,10 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         mock_client.get_product_names.return_value = {45: "Squash court 1"}
 
         self.context.message.text = "book --dry-run 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
         self.context.send.assert_called_once()
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertIn("[DRY RUN]", response)
         self.assertIn("Would book slot", response)
         self.assertIn("**Squash court 1**", response)
@@ -277,10 +277,10 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         mock_client.get_product_names.return_value = {45: "Squash court 1"}
 
         self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
         self.context.send.assert_called_once()
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertNotIn("[DRY RUN]", response)
         self.assertIn("Booking successful on **Squash court 1**", response)
         self.assertIn("john@usc.nl for members alice@usc.nl", response)
@@ -307,9 +307,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         self.context.message.text = (
             "book 2 2024-03-20 18:00 john@usc.nl alice@usc.nl sarah@usc.nl bob@usc.nl"
         )
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         lines = response.splitlines()
         self.assertEqual(len(lines), 3)
         self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", lines[1])
@@ -340,9 +340,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         self.context.message.text = (
             "book 2 2024-03-20 18:00 john@usc.nl alice@usc.nl sarah@usc.nl bob@usc.nl"
         )
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         lines = response.splitlines()
         self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", lines[1])
         self.assertIn("Booking failed with sarah@usc.nl: Court already taken", lines[2])
@@ -361,9 +361,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         mock_client.get_product_names.side_effect = RuntimeError("API timeout")
 
         self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertIn("Booking successful on **court #45** with john@usc.nl", response)
 
     @patch("usc_signal_bot.commands.USCClient")
@@ -378,9 +378,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         mock_client.get_product_names.return_value = {47: "Squash court 3"}
 
         self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl alice@usc.nl"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertIn("Booking successful on **Squash court 3**", response)
         mock_client.get_product_names.assert_awaited_once_with([47])
 
@@ -395,9 +395,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
             }
         }
 
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertIn("Booking successful on **Squash court 4**", response)
         mock_client.get_product_names.assert_not_called()
 
@@ -413,9 +413,9 @@ class TestBookingCommand(unittest.IsolatedAsyncioTestCase):
         mock_client.get_product_names.return_value = {45: "Squash court 1"}
 
         self.context.message.text = "book 1 2024-03-20 18:00 john@usc.nl"
-        await self.command.handle(self.context)
+        await self.command.handle_data_message(self.context)
 
-        response = self.context.send.call_args[0][0]
+        response = self.context.send.call_args.args[0].text
         self.assertIn("Booking successful on **Squash court 1** with john@usc.nl", response)
         self.assertNotIn("for members", response)
 

@@ -13,6 +13,9 @@ Register the device with Signal by scanning the QR code with the Signal app on y
 
 When you're done, put the `signal-api` service in `MODE=json-rpc` and restart it.
 
+Signalbot 2.x requires `signal-cli-rest-api` 0.101 or newer. Update the Signal API
+container before deploying this bot to an existing installation.
+
 ## Development
 
 ### Prerequisites
