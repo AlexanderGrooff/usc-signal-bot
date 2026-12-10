@@ -1,6 +1,6 @@
 services:
   signal-api:
-    image: bbernhard/signal-cli-rest-api:0.91
+    image: bbernhard/signal-cli-rest-api:0.101
     environment:
       # - MODE=normal  # Run in normal mode (bind device with QR code)
       - MODE=json-rpc  # Run in json-rpc mode (after binding device)

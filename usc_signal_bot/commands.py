@@ -13,7 +13,7 @@ from functools import wraps
 from typing import Dict, List, Optional
 
 from dateparser import parse
-from signalbot import Command, Context, triggered
+from signalbot import DataMessageContext, DataMessageHandler, SendMessage, TextMode, text_triggered
 
 from usc_signal_bot._version import __version__
 from usc_signal_bot.config import BookingMember, USCCreds
@@ -47,12 +47,12 @@ def resolve_alias(email_or_alias: str, aliases: dict[str, str]) -> str:
 
 def notify_error(func):
     @wraps(func)
-    async def wrapper_notify_error(self, c: Context):
+    async def wrapper_notify_error(self, c: DataMessageContext):
         try:
             return await func(self, c)
         except Exception as e:
             logging.exception(f"Error in {func.__name__}")
-            await c.send(f"Error in {func.__name__}: {e}")
+            await c.send(SendMessage(text=f"Error in {func.__name__}: {e}"))
 
     return wrapper_notify_error
 
@@ -60,7 +60,7 @@ def notify_error(func):
 def ignore_unrelated_messages(start_word, case_sensitive=False):
     def decorator_ignore_unrelated_messages(func):
         @wraps(func)
-        async def wrapper_ignore_unrelated_messages(self, c: Context):
+        async def wrapper_ignore_unrelated_messages(self, c: DataMessageContext):
             text = c.message.text
             if not isinstance(text, str):
                 return
@@ -87,29 +87,21 @@ def get_hostname() -> str:
     return os.getenv("HOSTNAME", "unknown")
 
 
-class AliasesCommand(Command):
+class AliasesCommand(DataMessageHandler):
     """Command to display all configured aliases."""
 
     def __init__(self, usc_creds: USCCreds):
         super().__init__()
         self.usc_creds = usc_creds
 
-    def setup(self):
-        logging.info("Setting up AliasesCommand")
-        return super().setup()
-
-    def describe(self) -> str:
-        logging.info("Describing AliasesCommand")
-        return super().describe()
-
     @ignore_unrelated_messages("aliases")
     @notify_error
-    async def handle(self, c: Context):
+    async def handle_data_message(self, c: DataMessageContext) -> None:
         """Handle the aliases command."""
         logging.info("Handling aliases command")
 
         if not self.usc_creds.aliases:
-            await c.send("No aliases configured.")
+            await c.send(SendMessage(text="No aliases configured."))
             return
 
         # Format the aliases nicely
@@ -118,30 +110,23 @@ class AliasesCommand(Command):
         ]
 
         response = "Configured aliases:\n" + "\n".join(alias_lines)
-        await c.send(response, text_mode="styled")
+        await c.send(SendMessage(text=response, text_mode=TextMode.STYLED))
 
 
-class PingCommand(Command):
+class PingCommand(DataMessageHandler):
     """Simple ping command that responds with the current time."""
 
-    def setup(self):
-        logging.info("Setting up PingCommand")
-        return super().setup()
-
-    def describe(self) -> str:
-        logging.info("Describing PingCommand")
-        return super().describe()
-
     @notify_error
-    @triggered("ping")
-    async def handle(self, c: Context):
+    @text_triggered("ping")
+    async def handle_data_message(self, c: DataMessageContext) -> None:
         logging.info(f"Received message: {c.message.text}")
         hostname = get_hostname()
         version = get_version()
-        await c.send(f"Pong {datetime.now(AMSTERDAM_TZ)} - {hostname} - v{version}")
+        response = f"Pong {datetime.now(AMSTERDAM_TZ)} - {hostname} - v{version}"
+        await c.send(SendMessage(text=response))
 
 
-class GetTimeslotsCommand(Command):
+class GetTimeslotsCommand(DataMessageHandler):
     """Command to get available timeslots from USC."""
 
     def __init__(self, usc_creds: USCCreds):
@@ -149,21 +134,16 @@ class GetTimeslotsCommand(Command):
         self.usc_creds = usc_creds
         self.message_pattern = re.compile(r"^timeslots(\s+\d{4}-\d{2}-\d{2})?$", re.IGNORECASE)
 
-    def setup(self):
-        logging.info("Setting up GetTimeslotsCommand")
-        return super().setup()
-
-    def describe(self) -> str:
-        logging.info("Describing GetTimeslotsCommand")
-        return super().describe()
-
     @ignore_unrelated_messages("timeslots")
     @notify_error
-    async def handle(self, c: Context):
+    async def handle_data_message(self, c: DataMessageContext) -> None:
         match = self.message_pattern.match(c.message.text)
         if not match:
             await c.send(
-                "Invalid message format. Please use the following format:\ntimeslots <date?>"
+                SendMessage(
+                    text="Invalid message format. Please use the following format:\n"
+                    "timeslots <date?>"
+                )
             )
             return
         logging.info(f"Received message: {c.message.text}")
@@ -175,11 +155,15 @@ class GetTimeslotsCommand(Command):
             # By default timeslots are released 6 days in advance
             date = parse("6 days later")
         if not date:
-            await c.send("Invalid date format. Please use the following format:\ntimeslots <date?>")
+            await c.send(
+                SendMessage(
+                    text="Invalid date format. Please use the following format:\ntimeslots <date?>"
+                )
+            )
             return
 
         if not self.usc_creds.bookingMembers:
-            await c.send("No booking members configured")
+            await c.send(SendMessage(text="No booking members configured"))
             return
 
         # Use the first booking member's credentials
@@ -201,7 +185,7 @@ class GetTimeslotsCommand(Command):
         else:
             response = f"No available slots found for **{day_str}**"
 
-        await c.send(response, text_mode="styled")
+        await c.send(SendMessage(text=response, text_mode=TextMode.STYLED))
         await usc.close()
 
 
@@ -219,7 +203,7 @@ class BookingResult:
     error: Optional[str] = None
 
 
-class BookTimeslotCommand(Command):
+class BookTimeslotCommand(DataMessageHandler):
     """Command to book a timeslot from USC."""
 
     def __init__(self, usc_creds: USCCreds):
@@ -227,10 +211,10 @@ class BookTimeslotCommand(Command):
         self.usc_creds = usc_creds
         self.parser = self._create_parser()
 
-    async def log(self, context: Context, message: str):
+    async def log(self, context: DataMessageContext, message: str):
         logging.info(message)
         try:
-            await context.send(message, text_mode="styled")
+            await context.send(SendMessage(text=message, text_mode=TextMode.STYLED))
         except Exception as e:
             logging.exception(f"Error sending message: {e}")
 
@@ -265,14 +249,6 @@ class BookTimeslotCommand(Command):
             help="Email addresses or aliases of members to book for",
         )
         return parser
-
-    def setup(self):
-        logging.info("Setting up BookTimeslotCommand")
-        return super().setup()
-
-    def describe(self) -> str:
-        logging.info("Describing BookTimeslotCommand")
-        return super().describe()
 
     async def _make_booking(
         self,
@@ -464,7 +440,7 @@ class BookTimeslotCommand(Command):
 
     @ignore_unrelated_messages("book")
     @notify_error
-    async def handle(self, c: Context):
+    async def handle_data_message(self, c: DataMessageContext) -> None:
         logging.info(f"Received message: {c.message.text}")
 
         try:

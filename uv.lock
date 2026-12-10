@@ -119,16 +119,15 @@ wheels = [
 
 [[package]]
 name = "anyio"
-version = "4.11.0"
+version = "4.14.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "sniffio" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/78/7d432127c41b50bccba979505f272c16cbcadcc33645d5fa3a738110ae75/anyio-4.11.0.tar.gz", hash = "sha256:82a8d0b81e318cc5ce71a5f1f8b5c4e63619620b63141ef8c995fa0db95a57c4", size = 219094 }
+sdist = { url = "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz", hash = "sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f", size = 260176 }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/b3/9b1a8074496371342ec1e796a96f99c82c945a339cd81a8e73de28b4cf9e/anyio-4.11.0-py3-none-any.whl", hash = "sha256:0287e96f4d26d4149305414d4e3bc32f0dcd0862365a4bddea19d7a1ec38c4fc", size = 109097 },
+    { url = "https://files.pythonhosted.org/packages/da/35/f2287558c17e29fafc8ef3daf819bb9834061cfa43bff8014f7df7f63bdc/anyio-4.14.2-py3-none-any.whl", hash = "sha256:9f505dda5ac9f0c8309b5e8bd445a8c2bf7246f3ce950121e45ea15bc41d1494", size = 125813 },
 ]
 
 [[package]]
@@ -1229,10 +1228,11 @@ wheels = [
 
 [[package]]
 name = "signalbot"
-version = "0.25.0"
+version = "2.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
+    { name = "anyio" },
     { name = "apscheduler" },
     { name = "packaging" },
     { name = "phonenumbers" },
@@ -1240,9 +1240,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7d/46/deb73ab1391f4bf5cfe1a8ec30bf2ad27b40ad81a8ad4a2c9da5ae75e605/signalbot-0.25.0.tar.gz", hash = "sha256:8c77e4ffda975196109778ca50fc98c1204e148983db4bc67598e7b264371d59", size = 18662 }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/8b/274533a1f1b000c9848e7c0d64c2dfc244be151286c5c118d44f65ed59fa/signalbot-2.2.1.tar.gz", hash = "sha256:68a8ba6d1174de2e8de1ea8266df8d5c2f9699e8a67b49364f3bf2e6ea89370c", size = 66177 }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/6d/99b181c17e95140411718873bd7c94cc556dbc9d31b44491d4bdfee460ae/signalbot-0.25.0-py3-none-any.whl", hash = "sha256:4a3687a41e2fb815d41903e271b8c01c0f66dc81bed654e293d1d5c7c388b4d1", size = 23368 },
+    { url = "https://files.pythonhosted.org/packages/8a/0d/45a947945d7057b1f4cda58daccdab2c916b46e683050e460d6982432136/signalbot-2.2.1-py3-none-any.whl", hash = "sha256:829900795588ecbe973699848ec07c525df52badb9b59a09f049e63eb0c13c99", size = 139001 },
 ]
 
 [[package]]
@@ -1252,15 +1252,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81", size = 34031 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274", size = 11050 },
-]
-
-[[package]]
-name = "sniffio"
-version = "1.3.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a2/87/a6771e1546d97e7e041b6ae58d80074f81b7d5121207425c964ddf5cfdbd/sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc", size = 20372 }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e9/44/75a9c9421471a6c4805dbf2356f7c181a29c1879239abab1ea2cc8f38b40/sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2", size = 10235 },
 ]
 
 [[package]]
@@ -1357,7 +1348,7 @@ wheels = [
 
 [[package]]
 name = "usc-signal-bot"
-version = "1.0.1.dev0+g0a2437c22.d20260313"
+version = "1.0.4.dev0+g94817f7cd.d19800101"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -1397,7 +1388,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.21.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
     { name = "pyyaml", specifier = ">=6.0.1" },
-    { name = "signalbot", specifier = "==0.25.0" },
+    { name = "signalbot", specifier = "==2.2.1" },
     { name = "tenacity", specifier = ">=8.2.0" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.12.12" },
 ]
